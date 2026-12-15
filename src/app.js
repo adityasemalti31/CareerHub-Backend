@@ -13,6 +13,9 @@ const courseRoutes = require("./routes/courseRoutes");
 const examRoutes = require("./routes/examRoutes");
 const mockTestRoutes = require("./routes/mockTestRoutes");
 const contentRoutes = require("./routes/contentRoutes");
+const videoClassRoutes = require("./routes/videoClassRoutes");
+const liveSessionRoutes = require("./routes/liveSessionRoutes");
+const institutionRoutes = require("./routes/institutionRoutes");
 const adminRoutes = require("./routes/adminRoutes");
 
 const app = express();
@@ -98,6 +101,9 @@ app.use("/api/auth", authRoutes);
 app.use("/api/courses", courseRoutes);
 app.use("/api/exams", examRoutes);
 app.use("/api/mock-tests", mockTestRoutes);
+app.use("/api/classes", videoClassRoutes);
+app.use("/api/live-sessions", liveSessionRoutes);
+app.use("/api/institution", institutionRoutes);
 app.use("/api", contentRoutes);
 app.use("/api/admin", adminRoutes);
 

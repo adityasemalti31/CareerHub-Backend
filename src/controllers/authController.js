@@ -1,9 +1,11 @@
+const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const env = require("../config/env");
 const db = require("../config/db");
 const AppError = require("../utils/AppError");
 const asyncHandler = require("../utils/asyncHandler");
+const { slugify } = require("../utils/helpers");
 
 function signToken(user, rememberMe = true) {
   return jwt.sign(
@@ -11,6 +13,7 @@ function signToken(user, rememberMe = true) {
       sub: user.id,
       email: user.email,
       role: user.role,
+      institutionId: user.institution_id || null,
     },
     env.jwt.secret,
     {
@@ -19,12 +22,24 @@ function signToken(user, rememberMe = true) {
   );
 }
 
-function sanitizeUser(user) {
+function sanitizeUser(user, institution = null) {
   return {
     id: user.id,
     name: user.name,
     email: user.email,
     role: user.role,
+    institutionId: user.institution_id || null,
+    institution: institution
+      ? {
+          id: institution.id,
+          name: institution.name,
+          slug: institution.slug,
+          code: institution.code,
+          plan: institution.plan,
+          status: institution.status,
+          isVerified: Boolean(institution.is_verified),
+        }
+      : null,
     status: user.status,
     avatarUrl: user.avatar_url || null,
     lastLoginAt: user.last_login_at || null,
@@ -32,12 +47,51 @@ function sanitizeUser(user) {
   };
 }
 
+async function fetchUserInstitution(institutionId) {
+  if (!institutionId) return null;
+  const rows = await db.query(
+    "SELECT id, name, slug, code, plan, status, is_verified FROM institutions WHERE id = ? LIMIT 1",
+    [institutionId]
+  );
+  return rows[0] || null;
+}
+
+function generateInstitutionCode(name) {
+  const prefix = slugify(name).replace(/-/g, "").toUpperCase().slice(0, 5) || "INST";
+  const rand = crypto.randomBytes(2).toString("hex").toUpperCase();
+  return `${prefix}-${rand}`;
+}
+
 const register = asyncHandler(async (req, res) => {
-  const { name, email, password, confirmPassword, acceptedTerms } =
-    req.body || {};
+  const {
+    name,
+    email,
+    password,
+    confirmPassword,
+    acceptedTerms,
+    role = "student",
+    institutionName,
+    institutionCode,
+    city = "",
+    phone = "",
+  } = req.body || {};
+
+  if (!["student", "institution"].includes(role)) {
+    throw new AppError(
+      "Invalid role selected. Allowed roles: student, institution.",
+      400
+    );
+  }
 
   if (!name || String(name).trim().length < 2) {
     throw new AppError("Full name must be at least 2 characters.", 400);
+  }
+
+  if (
+    role === "institution" &&
+    (!institutionName || String(institutionName).trim().length < 2)
+  ) {
+    throw new AppError("Institution name is required.", 400);
   }
 
   const normalizedEmail = String(email || "").trim().toLowerCase();
@@ -65,25 +119,83 @@ const register = asyncHandler(async (req, res) => {
     throw new AppError("An account with this email already exists.", 409);
   }
 
+  let linkedInstitutionId = null;
+  if (role === "student" && institutionCode && String(institutionCode).trim()) {
+    const instRows = await db.query(
+      "SELECT id, status FROM institutions WHERE code = ? LIMIT 1",
+      [String(institutionCode).trim().toUpperCase()]
+    );
+    if (instRows.length === 0) {
+      throw new AppError("Invalid institution invite code.", 400);
+    }
+    if (instRows[0].status !== "active") {
+      throw new AppError("This institution is currently not active.", 400);
+    }
+    linkedInstitutionId = instRows[0].id;
+  }
+
   const passwordHash = await bcrypt.hash(String(password), 12);
-  const result = await db.query(
-    "INSERT INTO users (name, email, password_hash, role, status, last_login_at) VALUES (?, ?, ?, 'student', 'active', NOW())",
-    [String(name).trim(), normalizedEmail, passwordHash]
-  );
+
+  const createdUserId = await db.withTransaction(async (conn) => {
+    const [userRes] = await conn.query(
+      "INSERT INTO users (name, email, password_hash, role, institution_id, status, last_login_at) VALUES (?, ?, ?, ?, ?, 'active', NOW())",
+      [
+        String(name).trim(),
+        normalizedEmail,
+        passwordHash,
+        role,
+        linkedInstitutionId,
+      ]
+    );
+    const userId = userRes.insertId;
+
+    if (role === "institution") {
+      const cleanInstName = String(institutionName).trim();
+      const baseSlug = slugify(cleanInstName) || `inst-${userId}`;
+      const uniqueSlug = `${baseSlug}-${userId}`;
+      const inviteCode = generateInstitutionCode(cleanInstName);
+
+      const [instRes] = await conn.query(
+        `INSERT INTO institutions
+          (name, slug, code, owner_user_id, email, phone, city, plan, status, is_verified, max_students)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'free', 'active', 0, 100)`,
+        [
+          cleanInstName,
+          uniqueSlug,
+          inviteCode,
+          userId,
+          normalizedEmail,
+          String(phone).trim(),
+          String(city).trim(),
+        ]
+      );
+
+      await conn.query("UPDATE users SET institution_id = ? WHERE id = ?", [
+        instRes.insertId,
+        userId,
+      ]);
+    }
+
+    return userId;
+  });
 
   const users = await db.query(
-    "SELECT id, name, email, role, status, avatar_url, last_login_at, created_at FROM users WHERE id = ? LIMIT 1",
-    [result.insertId]
+    "SELECT id, name, email, role, institution_id, status, avatar_url, last_login_at, created_at FROM users WHERE id = ? LIMIT 1",
+    [createdUserId]
   );
 
   const user = users[0];
+  const institution = await fetchUserInstitution(user.institution_id);
   const token = signToken(user, true);
 
   res.status(201).json({
     success: true,
-    message: "Account created successfully.",
+    message:
+      role === "institution"
+        ? "Institution workspace created successfully."
+        : "Account created successfully.",
     token,
-    user: sanitizeUser(user),
+    user: sanitizeUser(user, institution),
   });
 });
 
@@ -96,7 +208,7 @@ const login = asyncHandler(async (req, res) => {
   }
 
   const users = await db.query(
-    "SELECT id, name, email, password_hash, role, status, avatar_url, last_login_at, created_at FROM users WHERE email = ? LIMIT 1",
+    "SELECT id, name, email, password_hash, role, institution_id, status, avatar_url, last_login_at, created_at FROM users WHERE email = ? LIMIT 1",
     [normalizedEmail]
   );
 
@@ -121,20 +233,22 @@ const login = asyncHandler(async (req, res) => {
     user.id,
   ]);
 
+  const institution = await fetchUserInstitution(user.institution_id);
   const token = signToken(user, Boolean(rememberMe));
 
   res.json({
     success: true,
     message: "Signed in successfully.",
     token,
-    user: sanitizeUser(user),
+    user: sanitizeUser(user, institution),
   });
 });
 
 const getMe = asyncHandler(async (req, res) => {
+  const institution = await fetchUserInstitution(req.user.institution_id);
   res.json({
     success: true,
-    user: sanitizeUser(req.user),
+    user: sanitizeUser(req.user, institution),
   });
 });
 
@@ -142,7 +256,7 @@ const updateMe = asyncHandler(async (req, res) => {
   const { name, avatarUrl, currentPassword, newPassword } = req.body || {};
 
   const users = await db.query(
-    "SELECT id, name, email, password_hash, role, status, avatar_url, last_login_at, created_at FROM users WHERE id = ? LIMIT 1",
+    "SELECT id, name, email, password_hash, role, institution_id, status, avatar_url, last_login_at, created_at FROM users WHERE id = ? LIMIT 1",
     [req.user.id]
   );
   const currentUser = users[0];
@@ -192,14 +306,15 @@ const updateMe = asyncHandler(async (req, res) => {
   await db.query(`UPDATE users SET ${updates.join(", ")} WHERE id = ?`, params);
 
   const refreshed = await db.query(
-    "SELECT id, name, email, role, status, avatar_url, last_login_at, created_at FROM users WHERE id = ? LIMIT 1",
+    "SELECT id, name, email, role, institution_id, status, avatar_url, last_login_at, created_at FROM users WHERE id = ? LIMIT 1",
     [req.user.id]
   );
+  const institution = await fetchUserInstitution(refreshed[0].institution_id);
 
   res.json({
     success: true,
     message: "Profile updated successfully.",
-    user: sanitizeUser(refreshed[0]),
+    user: sanitizeUser(refreshed[0], institution),
   });
 });
 

@@ -24,7 +24,7 @@ const authenticate = asyncHandler(async (req, _res, next) => {
   }
 
   const users = await db.query(
-    "SELECT id, name, email, role, status, avatar_url, created_at FROM users WHERE id = ? LIMIT 1",
+    "SELECT id, name, email, role, institution_id, status, avatar_url, created_at FROM users WHERE id = ? LIMIT 1",
     [decoded.sub]
   );
 
@@ -48,7 +48,19 @@ function requireAdmin(req, _res, next) {
   return next();
 }
 
+function requireInstitution(req, _res, next) {
+  if (
+    !req.user ||
+    !["institution", "admin"].includes(req.user.role) ||
+    (req.user.role === "institution" && !req.user.institution_id)
+  ) {
+    return next(new AppError("Institution account access required.", 403));
+  }
+  return next();
+}
+
 module.exports = {
   authenticate,
   requireAdmin,
+  requireInstitution,
 };

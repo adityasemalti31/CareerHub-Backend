@@ -59,4 +59,25 @@ router.get("/inquiries/franchise", adminController.listFranchiseInquiries);
 router.patch("/inquiries/franchise/:id", adminController.updateFranchiseInquiry);
 router.delete("/inquiries/franchise/:id", adminController.deleteFranchiseInquiry);
 
+// SaaS Institutions management
+router.get("/institutions", adminController.listInstitutions);
+router.post("/institutions", adminController.createInstitution);
+router.patch("/institutions/:id", adminController.updateInstitution);
+router.delete("/institutions/:id", adminController.deleteInstitution);
+
+// Video Classes & Lectures management
+router.get("/classes", adminController.listAllVideoClasses);
+router.post("/classes", adminController.createVideoClass);
+router.put("/classes/:id", adminController.updateVideoClass);
+router.delete("/classes/:id", adminController.deleteVideoClass);
+router.get("/classes/:id/lectures", adminController.listClassLectures);
+router.post("/classes/:id/lectures", adminController.addClassLecture);
+router.delete("/lectures/:lectureId", adminController.deleteClassLecture);
+
+// Live Sessions management
+router.get("/live-sessions", adminController.listAllLiveSessions);
+router.post("/live-sessions", adminController.createLiveSession);
+router.patch("/live-sessions/:id", adminController.updateLiveSession);
+router.delete("/live-sessions/:id", adminController.deleteLiveSession);
+
 module.exports = router;

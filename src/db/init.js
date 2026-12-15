@@ -78,6 +78,35 @@ async function initDatabase() {
       }
     }
 
+    // Seed sample video lectures for the first video class if none exist
+    const [lectureCountRows] = await connection.query(
+      "SELECT COUNT(*) AS count FROM video_lectures"
+    );
+    if (lectureCountRows[0].count === 0) {
+      const [classes] = await connection.query(
+        "SELECT id, slug FROM video_classes ORDER BY id ASC"
+      );
+      for (const cls of classes) {
+        await connection.query(
+          `INSERT INTO video_lectures
+            (video_class_id, title, description, video_url, duration_minutes, is_preview, sort_order)
+           VALUES (?, ?, ?, ?, ?, 1, 1), (?, ?, ?, ?, ?, 0, 2)`,
+          [
+            cls.id,
+            "Lecture 1: Introduction & Core Concepts",
+            "Complete conceptual overview and exam strategy roadmap.",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            32,
+            cls.id,
+            "Lecture 2: Deep Dive & Solved Examples",
+            "Step-by-step problem solving and previous year questions.",
+            "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+            45,
+          ]
+        );
+      }
+    }
+
     // Create default admin user if not present
     const [existingAdmin] = await connection.query(
       "SELECT id FROM users WHERE email = ? LIMIT 1",
