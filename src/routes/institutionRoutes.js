@@ -21,5 +21,11 @@ router.delete("/live-sessions/:id", institutionController.deleteInstitutionLiveS
 
 router.get("/courses", institutionController.listInstitutionCourses);
 router.post("/courses", institutionController.createInstitutionCourse);
+router.delete("/courses/:id", institutionController.deleteInstitutionCourse);
+
+router.get("/mock-tests", institutionController.listInstitutionMockTests);
+router.post("/mock-tests", institutionController.createInstitutionMockTest);
+router.post("/mock-tests/:id/questions", institutionController.addQuestionToInstitutionMockTest);
+router.delete("/mock-tests/:id", institutionController.deleteInstitutionMockTest);
 
 module.exports = router;

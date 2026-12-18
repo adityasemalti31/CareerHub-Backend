@@ -6,6 +6,7 @@ const { slugify, parseJsonArray } = require("../utils/helpers");
 const { formatCourse } = require("./courseController");
 const { formatVideoClass, formatLecture } = require("./videoClassController");
 const { formatLiveSession } = require("./liveSessionController");
+const { formatMockTest, formatQuestion } = require("./mockTestController");
 
 function resolveInstitutionId(req) {
   if (req.user.role === "admin" && req.query.institutionId) {
@@ -20,7 +21,7 @@ const getInstitutionDashboard = asyncHandler(async (req, res) => {
     throw new AppError("No institution workspace linked to this account.", 404);
   }
 
-  const [instRows, studentCount, classCount, liveCount, courseCount] =
+  const [instRows, studentCount, classCount, liveCount, courseCount, mockTestCount] =
     await Promise.all([
       db.query("SELECT * FROM institutions WHERE id = ? LIMIT 1", [instId]),
       db.query(
@@ -39,6 +40,10 @@ const getInstitutionDashboard = asyncHandler(async (req, res) => {
         "SELECT COUNT(*) AS total FROM courses WHERE institution_id = ?",
         [instId]
       ),
+      db.query(
+        "SELECT COUNT(*) AS total FROM mock_tests WHERE institution_id = ?",
+        [instId]
+      ),
     ]);
 
   if (instRows.length === 0) {
@@ -55,6 +60,7 @@ const getInstitutionDashboard = asyncHandler(async (req, res) => {
         liveSessions: Number(liveCount[0].total || 0),
         liveNow: Number(liveCount[0].live_now || 0),
         courses: Number(courseCount[0].total || 0),
+        mockTests: Number(mockTestCount[0].total || 0),
       },
     },
   });
@@ -399,6 +405,143 @@ const createInstitutionCourse = asyncHandler(async (req, res) => {
   });
 });
 
+const deleteInstitutionCourse = asyncHandler(async (req, res) => {
+  const instId = resolveInstitutionId(req);
+  const courseId = Number(req.params.id);
+  const result = await db.query(
+    "DELETE FROM courses WHERE id = ? AND institution_id = ?",
+    [courseId, instId]
+  );
+  if (result.affectedRows === 0) {
+    throw new AppError("Course not found.", 404);
+  }
+  res.json({ success: true, message: "Course deleted." });
+});
+
+// ---- INSTITUTION MOCK TESTS ----
+
+const listInstitutionMockTests = asyncHandler(async (req, res) => {
+  const instId = resolveInstitutionId(req);
+  const rows = await db.query(
+    "SELECT * FROM mock_tests WHERE institution_id = ? ORDER BY id DESC",
+    [instId]
+  );
+  res.json({ success: true, data: rows.map(formatMockTest) });
+});
+
+const createInstitutionMockTest = asyncHandler(async (req, res) => {
+  const instId = resolveInstitutionId(req);
+  const {
+    title,
+    exam = "UPSC",
+    subject = "General Studies",
+    duration = 60,
+    marks = 100,
+    difficulty = "Medium",
+  } = req.body || {};
+
+  if (!title) {
+    throw new AppError("Mock test title is required.", 400);
+  }
+
+  const slug = `${slugify(title)}-${Date.now().toString(36)}`;
+  const result = await db.query(
+    `INSERT INTO mock_tests
+      (institution_id, title, slug, exam_category, subject, questions_count, duration_minutes, total_marks, difficulty, is_free, status)
+     VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, 1, 'published')`,
+    [
+      instId,
+      String(title).trim(),
+      slug,
+      String(exam).trim(),
+      String(subject).trim(),
+      Number(duration) || 60,
+      Number(marks) || 100,
+      difficulty,
+    ]
+  );
+
+  const rows = await db.query("SELECT * FROM mock_tests WHERE id = ? LIMIT 1", [
+    result.insertId,
+  ]);
+  res.status(201).json({
+    success: true,
+    message: "Mock test created successfully.",
+    data: formatMockTest(rows[0]),
+  });
+});
+
+const addQuestionToInstitutionMockTest = asyncHandler(async (req, res) => {
+  const instId = resolveInstitutionId(req);
+  const testId = Number(req.params.id);
+  const {
+    questionText,
+    options,
+    correctOptionIndex = 0,
+    marks = 2,
+    negativeMarks = 0.5,
+    explanation = "",
+  } = req.body || {};
+
+  const parsedOptions = parseJsonArray(options);
+  if (!questionText || parsedOptions.length < 2) {
+    throw new AppError("Question text and at least 2 options are required.", 400);
+  }
+
+  const owned = await db.query(
+    "SELECT id FROM mock_tests WHERE id = ? AND institution_id = ? LIMIT 1",
+    [testId, instId]
+  );
+  if (owned.length === 0) {
+    throw new AppError("Mock test not found in your institution.", 404);
+  }
+
+  const questionId = await db.withTransaction(async (conn) => {
+    const [insertRes] = await conn.query(
+      `INSERT INTO mock_test_questions
+        (mock_test_id, question_text, options, correct_option_index, marks, negative_marks, explanation, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+      [
+        testId,
+        String(questionText).trim(),
+        JSON.stringify(parsedOptions),
+        Number(correctOptionIndex) || 0,
+        Number(marks) || 2,
+        Number(negativeMarks) || 0,
+        String(explanation).trim(),
+      ]
+    );
+    await conn.query(
+      "UPDATE mock_tests SET questions_count = (SELECT COUNT(*) FROM mock_test_questions WHERE mock_test_id = ?) WHERE id = ?",
+      [testId, testId]
+    );
+    return insertRes.insertId;
+  });
+
+  const rows = await db.query(
+    "SELECT * FROM mock_test_questions WHERE id = ? LIMIT 1",
+    [questionId]
+  );
+  res.status(201).json({
+    success: true,
+    message: "Question added to mock test.",
+    data: formatQuestion(rows[0], true),
+  });
+});
+
+const deleteInstitutionMockTest = asyncHandler(async (req, res) => {
+  const instId = resolveInstitutionId(req);
+  const testId = Number(req.params.id);
+  const result = await db.query(
+    "DELETE FROM mock_tests WHERE id = ? AND institution_id = ?",
+    [testId, instId]
+  );
+  if (result.affectedRows === 0) {
+    throw new AppError("Mock test not found.", 404);
+  }
+  res.json({ success: true, message: "Mock test deleted." });
+});
+
 module.exports = {
   getInstitutionDashboard,
   listInstitutionStudents,
@@ -412,4 +555,9 @@ module.exports = {
   deleteInstitutionLiveSession,
   listInstitutionCourses,
   createInstitutionCourse,
+  deleteInstitutionCourse,
+  listInstitutionMockTests,
+  createInstitutionMockTest,
+  addQuestionToInstitutionMockTest,
+  deleteInstitutionMockTest,
 };

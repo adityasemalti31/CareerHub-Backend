@@ -170,10 +170,34 @@ const getMyEnrollments = asyncHandler(async (req, res) => {
   });
 });
 
+const updateMyEnrollmentProgress = asyncHandler(async (req, res) => {
+  const courseId = Number(req.params.id);
+  const progress = Math.min(
+    100,
+    Math.max(0, Number.parseInt(req.body?.progressPercent, 10) || 0)
+  );
+
+  const result = await db.query(
+    "UPDATE course_enrollments SET progress_percent = ? WHERE user_id = ? AND course_id = ?",
+    [progress, req.user.id, courseId]
+  );
+
+  if (result.affectedRows === 0) {
+    throw new AppError("Enrollment not found for this course.", 404);
+  }
+
+  res.json({
+    success: true,
+    message: "Course progress updated.",
+    progressPercent: progress,
+  });
+});
+
 module.exports = {
   formatCourse,
   listCourses,
   getCourseById,
   enrollInCourse,
   getMyEnrollments,
+  updateMyEnrollmentProgress,
 };
